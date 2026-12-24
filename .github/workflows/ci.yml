@@ -29,12 +29,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
-      - name: Dependency versions the oldest supported Rust can build
-        # the runner's newest cargo writes a fresh Cargo.lock, picking for each dependency the newest version
-        # whose rust-version this one meets
-        if: matrix.rust != 'stable'
-        run: CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable generate-lockfile
       - name: Test
+        # With the tracked Cargo.lock, on both: it has for each dependency the newest version that the
+        # oldest supported Rust can build. After a change of dependencies make it anew with
+        # CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable generate-lockfile
         run: cargo test --workspace --all-features
 
   clippy:

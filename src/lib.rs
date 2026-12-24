@@ -194,7 +194,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
     let zeroize_fields = fields.iter().filter(|f| !f.public).map(|f| {
         let ident = &f.ident;
         // At the type, so that a type without `Zeroize` is what the compiler points at.
-        quote_spanned! { f.ty.span() => #root::zeroize::Zeroize::zeroize(&mut self.#ident); }
+        // Only the place: `self` is this method's, also when a macro of the caller wrote the type.
+        quote_spanned! { f.ty.span().resolved_at(Span::call_site()) => #root::zeroize::Zeroize::zeroize(&mut self.#ident); }
     });
 
     Ok(quote! {

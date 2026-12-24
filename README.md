@@ -1,75 +1,88 @@
+<!-- readme 1: written by `crate-package-standard readme generate --write`; change what it is made from, not this file -->
 # classified_macros
 
-`#[derive(Classified)]` for the [`classified`](https://crates.io/crates/classified)
-crate. Use it through `classified` with the `derive` feature:
+`#[derive(Classified)]` for the [`classified`](https://crates.io/crates/classified) crate.
+
+| | |
+| --- | --- |
+| Kind | procedural macro |
+| Version | 0.1.1 |
+| Minimum Rust | 1.70 |
+| Unsafe code | forbidden: `#![forbid(unsafe_code)]` |
+| Dependencies | `proc-macro2`, `quote`, `syn` |
+| Categories | cryptography, development-tools::procedural-macro-helpers |
+| Documentation | <https://docs.rs/classified_macros> |
+
+## Use
+
+Depend on `classified`, not on this package.
 
 ```toml
 [dependencies]
-classified = { version = "0.2", features = ["derive"] }
+classified = "0.2.1"
 ```
 
-```rust
+## Example
+
+`examples/derive.rs` of `classified`:
+
+```rust,ignore
+//! A struct of secrets becomes a container with `#[derive(Classified)]`.
+//!
+//! cargo run --example derive --features derive
+
 use classified::Classified;
 
 #[derive(Classified)]
-pub struct Wallet {
-    seed: [u8; 32],
-    passphrase: String,
+pub struct Credentials {
+    username: String,
+    password: String,
     #[classified(public)]
-    label: String,
+    realm: String,
 }
 
-let wallet = Wallet { seed: [7; 32], passphrase: "hunter2".into(), label: "cold".into() };
+fn main() {
+    let creds = Credentials { username: "james".into(), password: "hunter2".into(), realm: "archive".into() };
 
-// secret fields are redacted, public ones are shown
-assert_eq!(format!("{wallet:?}"), r#"Wallet { seed: [REDACTED], passphrase: [REDACTED], label: "cold" }"#);
+    // secret fields are redacted, the public one is shown
+    println!("{creds:?}");
 
-// every field is reachable inside `expose`, through a generated `WalletView<'_>`
-let n = wallet.expose(|view| view.seed.len() + view.passphrase.len());
-assert_eq!(n, 39);
-
-// `seed` and `passphrase` are zeroized when `wallet` drops
+    // every field is reachable inside expose, through a generated view
+    let header = creds.expose(|view| format!("{}@{}:{}", view.username, view.realm, "*".repeat(view.password.len())));
+    println!("{header}");
+    // username and password are zeroized when `creds` drops
+}
 ```
 
-The derive generates a `Drop` that zeroizes every secret field (each field
-type must implement `zeroize::Zeroize`), a `Debug` that prints them as
-`[REDACTED]`, a `<Name>View<'view>` struct borrowing each field, an inherent
-`expose`, and an impl of `classified::Expose`. A field marked
-`#[classified(public)]` is printed as usual and left alone on drop.
+`cargo run --example derive --features derive` in `classified` prints:
 
-Generic structs are supported; put the `Zeroize` bound on the struct's own
-generics, since a `Drop` impl cannot add bounds the struct does not have.
-
-A `pub` struct with a field of a private type needs Rust 1.74 or newer: the view
-of an older compiler may not name that type.
-
-When `classified` has another name in your `Cargo.toml`, or comes to you through
-a crate that re-exports it, name it once on the struct:
-
-```rust,ignore
-#[derive(Classified)]
-#[classified(crate = secrets)]
-struct Token { value: String }
+```text
+Credentials { username: [REDACTED], password: [REDACTED], realm: "archive" }
+james@archive:*******
 ```
 
-Mistakes are reported where they are, all of one struct together:
+## Public items
 
-| message | correction |
-|---|---|
-| ``expected `public`: a field is secret unless it is marked `#[classified(public)]` `` | `public` is the only word for a field |
-| ``expected `crate = path`; `public` goes on a field`` | move the attribute from the struct to its fields |
-| `` `Classified` needs a struct with named fields`` | give the fields of the tuple struct names, or use `classified_newtype!` |
-| ``the trait bound `T: Zeroize` is not satisfied`` | implement `Zeroize` for the field's type, bound the type parameter, or mark the field `public` |
+| Kind | Names |
+| --- | --- |
+| Derive macros | `Classified` |
 
-What the derive writes is specified in [docs/STANDARDS.md](docs/STANDARDS.md).
-The programs that must not compile, with the error of each, are in the tests of
-`classified` (`tests/ui`), because the derive needs that crate.
+## Guarantees
 
-## Releasing
+| Guarantee | Held by |
+| --- | --- |
+| Every mistake of one struct is reported, each at its place. | `src/lib.rs::tests::every_mistake_of_one_struct_is_reported` |
+| Only a struct with named fields is accepted. | `src/lib.rs::tests::only_a_struct_with_named_fields_is_accepted` |
 
-Bump `version` in Cargo.toml, add a dated `## <version> (YYYY-MM-DD)` entry to CHANGELOG.md, and push to
-`main`. CI (.github/workflows/ci.yml) runs the tests and clippy, then publishes that version to crates.io.
+## Limitations
+
+- Each secret field's type must implement `zeroize::Zeroize`; in a generic struct the bound stands on the struct.
+
+## Documents
+
+- [CHANGELOG.md](CHANGELOG.md)
+- [GUIDE.md](GUIDE.md): Guide to classified_macros
 
 ## License
 
-MIT OR Apache-2.0.
+MIT OR Apache-2.0: [LICENSE-APACHE](LICENSE-APACHE), [LICENSE-MIT](LICENSE-MIT)

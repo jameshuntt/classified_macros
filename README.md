@@ -61,6 +61,10 @@ Mistakes are reported where they are, all of one struct together:
 | `` `Classified` needs a struct with named fields`` | give the fields of the tuple struct names, or use `classified_newtype!` |
 | ``the trait bound `T: Zeroize` is not satisfied`` | implement `Zeroize` for the field's type, bound the type parameter, or mark the field `public` |
 
+What the derive writes is specified in [docs/STANDARDS.md](docs/STANDARDS.md).
+The programs that must not compile, with the error of each, are in the tests of
+`classified` (`tests/ui`), because the derive needs that crate.
+
 ## Releasing
 
 Bump `version` in Cargo.toml, add a dated `## <version> (YYYY-MM-DD)` entry to CHANGELOG.md, and push to

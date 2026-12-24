@@ -56,6 +56,12 @@ use syn::{
 };
 
 /// See the crate documentation.
+///
+/// Standard: none; `docs/STANDARDS.md`.
+///
+/// Test: `lib.rs::every_mistake_of_one_struct_is_reported`,
+/// `lib.rs::only_a_struct_with_named_fields_is_accepted`,
+/// `lib.rs::the_crate_path_replaces_the_name_everywhere`.
 #[proc_macro_derive(Classified, attributes(classified))]
 pub fn derive_classified(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

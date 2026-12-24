@@ -1,0 +1,13 @@
+readme {
+  front { package "classified" path "../classified" }
+  example "derive"
+  guarantee {
+    text "Every mistake of one struct is reported, each at its place."
+    test "src/lib.rs::tests::every_mistake_of_one_struct_is_reported"
+  }
+  guarantee {
+    text "Only a struct with named fields is accepted."
+    test "src/lib.rs::tests::only_a_struct_with_named_fields_is_accepted"
+  }
+  limitation "Each secret field's type must implement `zeroize::Zeroize`; in a generic struct the bound stands on the struct."
+}

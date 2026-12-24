@@ -10,7 +10,7 @@ repository = "https://github.com/jameshuntt/classified_macros"
 readme = "README.md"
 keywords = ["secret", "zeroize", "derive", "proc-macro", "security"]
 categories = ["cryptography", "development-tools::procedural-macro-helpers"]
-include = ["src/**", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+include = ["src/**", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [lib]
 proc-macro = true

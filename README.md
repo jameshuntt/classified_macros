@@ -40,6 +40,27 @@ type must implement `zeroize::Zeroize`), a `Debug` that prints them as
 Generic structs are supported; put the `Zeroize` bound on the struct's own
 generics, since a `Drop` impl cannot add bounds the struct does not have.
 
+A `pub` struct with a field of a private type needs Rust 1.74 or newer: the view
+of an older compiler may not name that type.
+
+When `classified` has another name in your `Cargo.toml`, or comes to you through
+a crate that re-exports it, name it once on the struct:
+
+```rust,ignore
+#[derive(Classified)]
+#[classified(crate = secrets)]
+struct Token { value: String }
+```
+
+Mistakes are reported where they are, all of one struct together:
+
+| message | correction |
+|---|---|
+| ``expected `public`: a field is secret unless it is marked `#[classified(public)]` `` | `public` is the only word for a field |
+| ``expected `crate = path`; `public` goes on a field`` | move the attribute from the struct to its fields |
+| `` `Classified` needs a struct with named fields`` | give the fields of the tuple struct names, or use `classified_newtype!` |
+| ``the trait bound `T: Zeroize` is not satisfied`` | implement `Zeroize` for the field's type, bound the type parameter, or mark the field `public` |
+
 ## Releasing
 
 Bump `version` in Cargo.toml, add a dated `## <version> (YYYY-MM-DD)` entry to CHANGELOG.md, and push to

@@ -29,16 +29,30 @@
 //!
 //! Generic structs are supported; put the `Zeroize` bound on the struct's own
 //! generics, since a `Drop` impl cannot add bounds the struct does not have.
+//!
+//! The generated code names the `classified` crate. When your crate knows it
+//! under another name, or through another crate that re-exports it, say where:
+//! `#[classified(crate = other_name)]` on the struct.
+//!
+//! What cannot be derived is refused at the place it is written, and all
+//! mistakes in one struct are reported together:
+//!
+//! ```text
+//! error: expected `public`: a field is secret unless it is marked `#[classified(public)]`
+//! ```
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
+use syn::meta::ParseNestedMeta;
+use syn::spanned::Spanned;
 use syn::{
-    parse_macro_input, parse_quote, Data, DeriveInput, Error, Fields, GenericParam, Ident, Lifetime, LifetimeParam,
-    Result, Type, WhereClause,
+    parse_macro_input, parse_quote, parse_quote_spanned, Attribute, Data, DeriveInput, Error, Fields, GenericParam, Ident, Lifetime,
+    LifetimeParam, Meta, Path, Result, Type, WhereClause,
 };
 
 /// See the crate documentation.
@@ -54,6 +68,41 @@ struct Field {
     public: bool,
 }
 
+/// The errors found so far, so that one compilation shows all of them.
+#[derive(Default)]
+struct Errors(Option<Error>);
+
+impl Errors {
+    fn push(&mut self, error: Error) {
+        match &mut self.0 {
+            Some(all) => all.combine(error),
+            None => self.0 = Some(error),
+        }
+    }
+
+    /// Hands every entry of every `#[classified(..)]` in `attrs` to `entry`. An attribute without
+    /// an entry says nothing, so it is refused with `expected`.
+    fn read(&mut self, attrs: &[Attribute], expected: &str, mut entry: impl FnMut(&ParseNestedMeta) -> Result<()>) {
+        for attr in attrs.iter().filter(|a| a.path().is_ident("classified")) {
+            let says_nothing = match &attr.meta {
+                Meta::List(list) => list.tokens.is_empty(),
+                _ => true,
+            };
+            let read = if says_nothing {
+                Err(Error::new_spanned(attr, expected))
+            } else {
+                attr.parse_nested_meta(|meta| entry(&meta))
+            };
+            if let Err(error) = read {
+                self.push(error);
+            }
+        }
+    }
+}
+
+const ON_A_FIELD: &str = "expected `public`: a field is secret unless it is marked `#[classified(public)]`";
+const ON_THE_STRUCT: &str = "expected `crate = path`; `public` goes on a field";
+
 fn expand(input: DeriveInput) -> Result<TokenStream2> {
     let name = &input.ident;
     let vis = &input.vis;
@@ -65,30 +114,48 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
         _ => return Err(Error::new_spanned(name, "`Classified` can only be derived for a struct")),
     };
 
+    let mut errors = Errors::default();
+    let mut root: Option<Path> = None;
+    errors.read(&input.attrs, ON_THE_STRUCT, |meta| {
+        if !meta.path.is_ident("crate") {
+            return Err(meta.error(ON_THE_STRUCT));
+        }
+        if root.replace(meta.value()?.parse()?).is_some() {
+            return Err(meta.error("`crate` is given twice"));
+        }
+        Ok(())
+    });
+
     let mut fields = Vec::new();
     for field in named {
         let mut public = false;
-        for attr in &field.attrs {
-            if attr.path().is_ident("classified") {
-                attr.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("public") {
-                        public = true;
-                        Ok(())
-                    } else {
-                        Err(meta.error("expected `#[classified(public)]`"))
-                    }
-                })?;
+        errors.read(&field.attrs, ON_A_FIELD, |meta| {
+            if !meta.path.is_ident("public") {
+                return Err(meta.error(ON_A_FIELD));
             }
-        }
+            if std::mem::replace(&mut public, true) {
+                return Err(meta.error("`public` is given twice"));
+            }
+            Ok(())
+        });
         fields.push(Field { ident: field.ident.clone().expect("named field"), ty: field.ty.clone(), public });
     }
     if fields.is_empty() {
-        return Err(Error::new_spanned(name, "`Classified` needs at least one field"));
+        errors.push(Error::new_spanned(name, "`Classified` needs at least one field"));
+    }
+    if let Some(errors) = errors.0 {
+        return Err(errors);
     }
 
-    let name_str = name.to_string();
+    let root = root.unwrap_or_else(|| parse_quote!(::classified));
+    // `r#type` is the field `type`: a raw name prints without its `r#`, as `derive(Debug)` does.
+    let name_str = name.unraw().to_string();
     let view_name = format_ident!("{name}View");
-    let view_lt = Lifetime::new("'view", Span::call_site());
+    // Any name that the struct's own lifetimes do not have.
+    let mut view_lt = Lifetime::new("'view", Span::call_site());
+    while input.generics.lifetimes().any(|l| l.lifetime.ident == view_lt.ident) {
+        view_lt = Lifetime::new(&format!("'_{}", view_lt.ident), Span::call_site());
+    }
 
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
@@ -100,7 +167,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
     let mut debug_where: WhereClause = where_clause.cloned().unwrap_or_else(|| parse_quote!(where));
     for field in fields.iter().filter(|f| f.public) {
         let ty = &field.ty;
-        debug_where.predicates.push(parse_quote!(#ty: ::core::fmt::Debug));
+        // At the type, so that a type without `Debug` is what the compiler points at.
+        debug_where.predicates.push(parse_quote_spanned!(ty.span() => #ty: ::core::fmt::Debug));
     }
 
     let idents: Vec<&Ident> = fields.iter().map(|f| &f.ident).collect();
@@ -110,7 +178,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
 
     let debug_fields = fields.iter().map(|f| {
         let ident = &f.ident;
-        let label = ident.to_string();
+        let label = ident.unraw().to_string();
         if f.public {
             quote! { .field(#label, &self.#ident) }
         } else {
@@ -119,7 +187,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
     });
     let zeroize_fields = fields.iter().filter(|f| !f.public).map(|f| {
         let ident = &f.ident;
-        quote! { ::classified::zeroize::Zeroize::zeroize(&mut self.#ident); }
+        // At the type, so that a type without `Zeroize` is what the compiler points at.
+        quote_spanned! { f.ty.span() => #root::zeroize::Zeroize::zeroize(&mut self.#ident); }
     });
 
     Ok(quote! {
@@ -132,16 +201,16 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
             /// Lend a view of every field to `op` for the duration of the call.
             #vis fn expose<__R>(
                 &self,
-                op: impl for<#view_lt> FnOnce(#view_name #view_ty_generics) -> __R,
+                op: impl for<#view_lt> ::core::ops::FnOnce(#view_name #view_ty_generics) -> __R,
             ) -> __R {
                 op(#view_name { #( #idents: &self.#idents, )* })
             }
         }
 
-        impl #impl_generics ::classified::Expose for #name #ty_generics #where_clause {
+        impl #impl_generics #root::Expose for #name #ty_generics #where_clause {
             type View<#view_lt> = #view_name #view_ty_generics where Self: #view_lt;
 
-            fn expose<'__s, __R>(&'__s self, op: impl FnOnce(Self::View<'__s>) -> __R) -> __R {
+            fn expose<'__s, __R>(&'__s self, op: impl ::core::ops::FnOnce(Self::View<'__s>) -> __R) -> __R {
                 op(#view_name { #( #idents: &self.#idents, )* })
             }
         }
@@ -158,4 +227,51 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn messages(input: DeriveInput) -> Vec<String> {
+        expand(input).unwrap_err().into_iter().map(|e| e.to_string()).collect()
+    }
+
+    #[test]
+    fn every_mistake_of_one_struct_is_reported() {
+        let found = messages(parse_quote! {
+            #[classified(public)]
+            struct Wallet {
+                #[classified(secret)]
+                seed: [u8; 32],
+                #[classified(public, public)]
+                label: String,
+                #[classified]
+                one: String,
+                #[classified()]
+                two: String,
+            }
+        });
+        assert_eq!(found, [ON_THE_STRUCT, ON_A_FIELD, "`public` is given twice", ON_A_FIELD, ON_A_FIELD]);
+    }
+
+    #[test]
+    fn only_a_struct_with_named_fields_is_accepted() {
+        let named = "`Classified` needs a struct with named fields";
+        assert_eq!(messages(parse_quote! { struct Key([u8; 32]); }), [named]);
+        assert_eq!(messages(parse_quote! { struct Key; }), [named]);
+        assert_eq!(messages(parse_quote! { struct Key {} }), ["`Classified` needs at least one field"]);
+        assert_eq!(messages(parse_quote! { enum Key { A } }), ["`Classified` can only be derived for a struct"]);
+        assert_eq!(messages(parse_quote! { union Key { a: u8 } }), ["`Classified` can only be derived for a struct"]);
+    }
+
+    #[test]
+    fn the_crate_path_replaces_the_name_everywhere() {
+        let input: DeriveInput = parse_quote! { #[classified(crate = crate::vault)] struct Key { a: u8 } };
+        let written = expand(input).unwrap().to_string();
+        assert!(written.contains("crate :: vault :: Expose") && written.contains("crate :: vault :: zeroize"));
+        assert!(!written.contains(":: classified"), "{written}");
+        let twice: DeriveInput = parse_quote! { #[classified(crate = a, crate = b)] struct Key { a: u8 } };
+        assert_eq!(messages(twice), ["`crate` is given twice"]);
+    }
 }

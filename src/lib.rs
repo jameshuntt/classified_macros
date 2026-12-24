@@ -282,3 +282,8 @@ mod tests {
         assert_eq!(messages(twice), ["`crate` is given twice"]);
     }
 }
+
+/// The guide's examples, compiled and run.
+#[cfg(doctest)]
+#[doc = include_str!("../GUIDE.md")]
+struct Guide;

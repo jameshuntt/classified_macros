@@ -52,12 +52,13 @@ a crate that re-exports it, name it once on the struct:
 struct Token { value: String }
 ```
 
-Mistakes are reported where they are, all of one struct together:
+Mistakes are reported where they are, all of one struct together. An attribute that does nothing is a
+warning with one of the first two messages; the struct compiles as if it were not there:
 
 | message | correction |
 |---|---|
 | ``expected `public`: a field is secret unless it is marked `#[classified(public)]` `` | `public` is the only word for a field |
-| ``expected `crate = path`; `public` goes on a field`` | move the attribute from the struct to its fields |
+| ``expected `crate = path`; `public` goes on a field`` (a warning) | move the attribute from the struct to its fields |
 | `` `Classified` needs a struct with named fields`` | give the fields of the tuple struct names, or use `classified_newtype!` |
 | ``the trait bound `T: Zeroize` is not satisfied`` | implement `Zeroize` for the field's type, bound the type parameter, or mark the field `public` |
 

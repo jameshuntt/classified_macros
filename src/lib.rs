@@ -60,6 +60,7 @@ use syn::{
 /// Standard: none; `docs/STANDARDS.md`.
 ///
 /// Test: `lib.rs::every_mistake_of_one_struct_is_reported`,
+/// `lib.rs::an_attribute_that_does_nothing_is_a_warning`,
 /// `lib.rs::only_a_struct_with_named_fields_is_accepted`,
 /// `lib.rs::the_crate_path_replaces_the_name_everywhere`.
 #[proc_macro_derive(Classified, attributes(classified))]
@@ -76,34 +77,74 @@ struct Field {
 
 /// The errors found so far, so that one compilation shows all of them.
 #[derive(Default)]
-struct Errors(Option<Error>);
+struct Errors {
+    all: Option<Error>,
+    /// What is written and does nothing. 0.1.1 accepted it, so it is a warning and no error.
+    idle: Vec<Error>,
+}
 
 impl Errors {
     fn push(&mut self, error: Error) {
-        match &mut self.0 {
+        match &mut self.all {
             Some(all) => all.combine(error),
-            None => self.0 = Some(error),
+            None => self.all = Some(error),
         }
     }
 
     /// Hands every entry of every `#[classified(..)]` in `attrs` to `entry`. An attribute without
-    /// an entry says nothing, so it is refused with `expected`.
-    fn read(&mut self, attrs: &[Attribute], expected: &str, mut entry: impl FnMut(&ParseNestedMeta) -> Result<()>) {
+    /// an entry says nothing: `#[classified()]` is reported as idle with `expected`, and
+    /// `#[classified]` is refused with it. What `idle` holds of an attribute that cannot be read
+    /// is reported as idle too.
+    fn read(
+        &mut self,
+        attrs: &[Attribute],
+        expected: &str,
+        idle: impl Fn(&Attribute) -> bool,
+        mut entry: impl FnMut(&ParseNestedMeta) -> Result<()>,
+    ) {
         for attr in attrs.iter().filter(|a| a.path().is_ident("classified")) {
-            let says_nothing = match &attr.meta {
-                Meta::List(list) => list.tokens.is_empty(),
-                _ => true,
+            let read = match &attr.meta {
+                Meta::List(list) if !list.tokens.is_empty() => attr.parse_nested_meta(|meta| entry(&meta)),
+                _ => Err(Error::new_spanned(attr, expected)),
             };
-            let read = if says_nothing {
-                Err(Error::new_spanned(attr, expected))
-            } else {
-                attr.parse_nested_meta(|meta| entry(&meta))
-            };
-            if let Err(error) = read {
-                self.push(error);
+            match read {
+                Ok(()) => {}
+                Err(error) if idle(attr) => self.idle.push(error),
+                Err(error) => self.push(error),
             }
         }
     }
+
+    /// One warning for each idle attribute, at its place. A derive cannot write a warning on stable
+    /// Rust; the use of something deprecated is one.
+    fn warnings(&self) -> TokenStream2 {
+        let each = self.idle.iter().flat_map(|errors| errors.clone()).map(|error| {
+            let note = error.to_string();
+            // With the span of the caller: the compiler leaves this lint out in what a derive wrote.
+            quote_spanned! { error.span() =>
+                const _: () = {
+                    #[deprecated(note = #note)]
+                    #[allow(non_upper_case_globals)]
+                    const classified_attribute: () = ();
+                    classified_attribute
+                };
+            }
+        });
+        quote! { #(#each)* }
+    }
+}
+
+/// Whether an attribute was accepted by 0.1.1, which looked at none on the struct and took an empty
+/// list on a field. `crate` is a word of this version, so a mistake after it is refused.
+fn idle_on_the_struct(attr: &Attribute) -> bool {
+    match &attr.meta {
+        Meta::List(list) => list.tokens.clone().into_iter().next().map_or(true, |first| first.to_string() != "crate"),
+        _ => true,
+    }
+}
+
+fn idle_on_a_field(attr: &Attribute) -> bool {
+    matches!(&attr.meta, Meta::List(list) if list.tokens.is_empty())
 }
 
 const ON_A_FIELD: &str = "expected `public`: a field is secret unless it is marked `#[classified(public)]`";
@@ -122,7 +163,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
 
     let mut errors = Errors::default();
     let mut root: Option<Path> = None;
-    errors.read(&input.attrs, ON_THE_STRUCT, |meta| {
+    errors.read(&input.attrs, ON_THE_STRUCT, idle_on_the_struct, |meta| {
         if !meta.path.is_ident("crate") {
             return Err(meta.error(ON_THE_STRUCT));
         }
@@ -135,21 +176,24 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
     let mut fields = Vec::new();
     for field in named {
         let mut public = false;
-        errors.read(&field.attrs, ON_A_FIELD, |meta| {
+        let mut twice = Vec::new();
+        errors.read(&field.attrs, ON_A_FIELD, idle_on_a_field, |meta| {
             if !meta.path.is_ident("public") {
                 return Err(meta.error(ON_A_FIELD));
             }
             if std::mem::replace(&mut public, true) {
-                return Err(meta.error("`public` is given twice"));
+                twice.push(meta.error("`public` is given twice"));
             }
             Ok(())
         });
+        errors.idle.append(&mut twice);
         fields.push(Field { ident: field.ident.clone().expect("named field"), ty: field.ty.clone(), public });
     }
     if fields.is_empty() {
         errors.push(Error::new_spanned(name, "`Classified` needs at least one field"));
     }
-    if let Some(errors) = errors.0 {
+    let warnings = errors.warnings();
+    if let Some(errors) = errors.all {
         return Err(errors);
     }
 
@@ -199,6 +243,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream2> {
     });
 
     Ok(quote! {
+        #warnings
+
         #[doc = #view_doc]
         #vis struct #view_name #view_impl_generics #view_where {
             #( #[doc = #field_docs] pub #idents: &#view_lt #tys, )*
@@ -251,15 +297,35 @@ mod tests {
             struct Wallet {
                 #[classified(secret)]
                 seed: [u8; 32],
-                #[classified(public, public)]
+                #[classified(public)]
                 label: String,
                 #[classified]
                 one: String,
-                #[classified()]
+                #[classified(shown)]
                 two: String,
             }
         });
-        assert_eq!(found, [ON_THE_STRUCT, ON_A_FIELD, "`public` is given twice", ON_A_FIELD, ON_A_FIELD]);
+        assert_eq!(found, [ON_A_FIELD, ON_A_FIELD, ON_A_FIELD]);
+    }
+
+    /// 0.1.1 accepted these, so a struct that has one goes on compiling, and the compiler says so.
+    #[test]
+    fn an_attribute_that_does_nothing_is_a_warning() {
+        let written = expand(parse_quote! {
+            #[classified(public)]
+            #[classified("anything")]
+            struct Wallet {
+                #[classified(public, public)]
+                label: String,
+                #[classified()]
+                seed: String,
+            }
+        });
+        let written = written.unwrap().to_string();
+        assert_eq!(written.matches("deprecated").count(), 4, "{written}");
+        assert_eq!(written.matches(ON_THE_STRUCT).count(), 1, "{written}");
+        assert!(written.contains(ON_A_FIELD) && written.contains("`public` is given twice"), "{written}");
+        assert!(written.contains("\"[REDACTED]\""), "`seed` is a secret as before: {written}");
     }
 
     #[test]

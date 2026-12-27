@@ -6,7 +6,7 @@
 | | |
 | --- | --- |
 | Kind | procedural macro |
-| Version | 0.1.1 |
+| Version | 0.1.2 |
 | Minimum Rust | 1.70 |
 | Unsafe code | forbidden: `#![forbid(unsafe_code)]` |
 | Dependencies | `proc-macro2`, `quote`, `syn` |

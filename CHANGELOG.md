@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## 0.1.2 (2026-12-27)
 
 - `#[classified(crate = path)]` on the struct, for a `classified` that has another name.
 - All mistakes of one struct are reported together.
